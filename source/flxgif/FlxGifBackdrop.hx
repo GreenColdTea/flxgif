@@ -9,15 +9,23 @@ import com.yagp.GifDecoder;
 import com.yagp.GifRenderer.GifMap;
 import com.yagp.GifPlayer;
 import com.yagp.GifRenderer;
+
 import flixel.FlxG;
 import flixel.addons.display.FlxBackdrop;
 import flixel.graphics.FlxGraphic;
+import flixel.graphics.frames.FlxFrame;
+import flixel.graphics.frames.FlxFramesCollection;
+import flixel.graphics.frames.FlxFramesCollection.FlxFrameCollectionType;
+import flixel.math.FlxPoint;
+import flixel.math.FlxRect;
 import flixel.util.FlxAxes;
 import flixel.util.FlxDestroyUtil;
-import haxe.io.Bytes;
+
 import openfl.utils.AssetType;
 import openfl.utils.Assets;
 import openfl.utils.ByteArray;
+
+import haxe.io.Bytes;
 
 /**
  * `FlxGifBackdrop` displays scrolling GIF backgrounds using `FlxBackdrop`.
@@ -41,8 +49,7 @@ class FlxGifBackdrop extends FlxBackdrop
 	/**
 	 * Global speed multiplier for GIF playback.
 	 */
-	public var speed(get, set):Float;
-	private var _speed:Float = 1.0;
+	public var speed(default, set):Float = 1.0;
 
 	/**
 	 * Whether the backdrop should loop the GIF.
@@ -65,6 +72,7 @@ class FlxGifBackdrop extends FlxBackdrop
 	private var _mapTime:Float = 0;
 	private var _mapLoops:Int = 0;
 	private var _mapMaxLoops:Int = 0;
+	private var _mapGraphics:Array<FlxGraphic> = [];
 
 	/**
 	 * Creates a GIF backdrop.
@@ -141,7 +149,7 @@ class FlxGifBackdrop extends FlxBackdrop
 	private function loadAsPlayer(gif:Gif):Void
 	{
 		player = new GifPlayer(gif);
-		player.speed = _speed;
+		player.speed = speed;
 		player.loopEndHandler = loopEndHandler;
 		player.animationEndHandler = animationEndHandler;
 
@@ -154,23 +162,43 @@ class FlxGifBackdrop extends FlxBackdrop
 	 */
 	private function loadAsMap(gif:Gif):Void
 	{
-		map = GifRenderer.createMap(gif);
+		final renderer = new GifRenderer(gif);
+		renderer.cacheAllFrames();
 
-		loadGraphic(
-			FlxGraphic.fromBitmapData(map.data, false, null, false),
-			true,
-			map.width,
-			map.height
-		);
+		final delays:Array<Int> = [];
+		
+		if (_mapGraphics != null)
+			for (g in _mapGraphics) g.destroy();
 
-		final frames = [for (i in 0...map.delays.length) i];
+		_mapGraphics = [];
 
-		animation.add("__gif", frames, 30, true);
-		animation.play("__gif");
+		for (i in 0...gif.frames.length)
+		{
+			final bmd = renderer.getCachedFrame(i);
+			final frameBmd = bmd.clone(); 
+			final graphic = FlxGraphic.fromBitmapData(frameBmd, false, null, false);
+
+			graphic.destroyOnNoUse = false;
+
+			_mapGraphics.push(graphic);
+			delays.push(gif.frames[i].delay);
+		}
+
+		renderer.dispose();
+
+		map = {
+			data: null, 
+			width: gif.width,
+			height: gif.height,
+			delays: delays
+		};
 
 		_mapFrame = 0;
 		_mapTime = 0;
 		_mapLoops = 0;
+
+		if (_mapGraphics.length > 0)
+			this.frames = _mapGraphics[0].imageFrame;
 
 		dirty = true;
 	}
@@ -219,11 +247,64 @@ class FlxGifBackdrop extends FlxBackdrop
 		if (player != null)
 		{
 			final oldFrame = player.frame;
+
 			player.update(elapsed);
-			
+
 			if (oldFrame != player.frame)
 			{
 				dirty = true;
+			}
+		}
+		else if (map != null && map.delays != null)
+		{
+			var advanced:Int = 0;
+			var oldFrame:Int = _mapFrame;
+
+			_mapTime += elapsed * 1000.0;
+
+			while (_mapTime >= Math.max(10.0, map.delays[_mapFrame] / speed))
+			{
+				final delay = Math.max(10.0, map.delays[_mapFrame] / speed);
+				_mapTime -= delay;
+				
+				_mapFrame++;
+
+				if (_mapFrame >= map.delays.length)
+				{
+					if (loopEndHandler != null) 
+						loopEndHandler();
+
+					if (_mapMaxLoops != 0)
+					{
+						_mapLoops++;
+						if (_mapLoops >= _mapMaxLoops)
+						{
+							_mapFrame = map.delays.length - 1;
+							if (animationEndHandler != null) 
+								animationEndHandler();
+							break;
+						}
+					}
+					_mapFrame = 0;
+				}
+
+				advanced++;
+				if (advanced >= 4)
+				{
+					_mapTime = 0;
+					break;
+				}
+			}
+
+			if (oldFrame != _mapFrame && _mapGraphics.length > _mapFrame)
+			{
+				this.frames = _mapGraphics[_mapFrame].imageFrame;
+				dirty = true;
+			}
+
+			if (animation != null && animation.frameIndex != _mapFrame)
+			{
+				animation.frameIndex = _mapFrame;
 			}
 		}
 
@@ -248,8 +329,8 @@ class FlxGifBackdrop extends FlxBackdrop
 			_mapTime = 0;
 			_mapLoops = 0;
 
-			if (animation != null)
-				animation.frameIndex = 0;
+			if (_mapGraphics != null && _mapGraphics.length > 0)
+				this.frames = _mapGraphics[0].imageFrame;
 
 			dirty = true;
 		}
@@ -290,6 +371,17 @@ class FlxGifBackdrop extends FlxBackdrop
 			map = null;
 		}
 
+		if (_mapGraphics != null)
+		{
+			for (graphic in _mapGraphics)
+				graphic.destroy();
+			
+			_mapGraphics = [];
+		}
+
+		this.frames = null;
+		this.graphic = null;
+
 		_gif = null;
 		_isMapMode = false;
 		_mapFrame = 0;
@@ -298,19 +390,14 @@ class FlxGifBackdrop extends FlxBackdrop
 		_mapMaxLoops = 0;
 	}
 
-	private inline function get_speed():Float
-	{
-		return _speed;
-	}
-
 	private function set_speed(value:Float):Float
 	{
-		_speed = value <= 0 ? 0.0001 : value;
+		speed = value <= 0 ? 0.0001 : value;
 
 		if (player != null)
-			player.speed = _speed;
+			player.speed = speed;
 
-		return _speed;
+		return speed;
 	}
 
 	override public function destroy():Void
